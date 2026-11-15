@@ -245,10 +245,11 @@ def _blog_posts(keyword: str, oldest: date, headers: dict) -> tuple:
 def get_blog_weekly(trends: list, client_id: str, client_secret: str) -> list:
     """
     트렌드별 주간 블로그 글 수(오래된 주 → 최근 주). 수집에 실패하면 None.
+    함께 키워드별 수집 기록(읽은 범위·인정한 글 수·오류)을 돌려준다.
     """
-    results = [None] * len(trends)
+    results, diag = [None] * len(trends), [[] for _ in trends]
     if not client_id or not client_secret:
-        return results
+        return results, diag
     headers = {"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": client_secret}
     # 오늘은 아직 집계 중이라 어제까지만 본다 (DataLab 주 구분과 동일)
     end = date.today() - timedelta(days=1)
@@ -263,13 +264,15 @@ def get_blog_weekly(trends: list, client_id: str, client_secret: str) -> list:
                 found, reached = _blog_posts(keyword, oldest, headers)
                 per_keyword.append(([d for link, d in found.items() if link not in seen_links], reached))
                 seen_links.update(found)
+                diag[i].append({"kw": keyword, "read_until": reached.isoformat(), "matched": len(found)})
         except (requests.RequestException, ValueError) as e:
             # 키를 남기지 않도록 URL 없이 기록한다
             status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
             logger.warning(f"[Naver 블로그] {trend['id']}: {status}")
+            diag[i].append({"kw": keyword, "error": str(status)})
             continue
         results[i] = _weekly_counts(per_keyword, end, NAVER_WEEKS, BLOG_FULL_SCALE)
-    return results
+    return results, diag
 
 
 def _youtube_dates(keyword: str, oldest: date, end: date, api_key: str) -> tuple:
@@ -394,7 +397,7 @@ def run_buzz_update(prev_data: dict, trends_config: list):
         time.sleep(2)
 
     naver_weekly = get_naver_weekly(trends_config, naver_id, naver_secret)
-    blog_weekly = get_blog_weekly(trends_config, naver_id, naver_secret)
+    blog_weekly, blog_diag = get_blog_weekly(trends_config, naver_id, naver_secret)
     youtube_weekly = get_youtube_weekly(trends_config, os.environ.get("YOUTUBE_API_KEY", ""))
 
     results, insufficient = [], []
@@ -452,6 +455,7 @@ def run_buzz_update(prev_data: dict, trends_config: list):
             "history":      history,
             "signals": {k: round(v, 1) for k, v in signals.items()},
             "blog_posts":   blog_posts,
+            "blog_diag":    blog_diag[i],
             "youtube_videos": youtube_videos,
         })
 
