@@ -32,6 +32,12 @@ MIN_NEWS_OUTLETS = 2
 SEARCH_DISPLAY = 30
 SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/{kind}"
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
+# 단독으로 쓰면 무관한 글까지 잡히는 넓은 검색어 (공백 제거 후 비교)
+BROAD_KEYWORDS = {
+    "스트릿패션", "데일리룩", "코디", "패션", "아우터",
+    "스카프", "머플러", "패딩", "니트", "코트", "재킷", "자켓", "가디건", "카디건",
+    "바지", "팬츠", "청바지", "스커트", "원피스", "가방", "신발", "모자",
+}
 TAG_PATTERN = re.compile(r"<[^>]+>")
 WORD_PATTERN = re.compile(r"[a-z0-9]+")
 # 변형 반복 판정에서 빼는 흔한 단어. 이 단어만 겹치면 다른 트렌드로 본다.
@@ -170,6 +176,7 @@ Each trend must be one specific item, silhouette, color, or styling (e.g. croppe
 not a broad category like streetwear, casual, minimal, or athleisure.
 Trends are ranked by the search volume of "naver_kw", so naver_kw must be specific Korean terms for that exact look.
 Never use broad terms such as 스트릿 패션, 데일리룩, 코디, 패션, 아우터 alone.
+Never use a bare item word such as 스카프, 패딩, 니트, 코트 alone; add the detail that makes it this look (e.g. 목스카프, 숏패딩).
 
 Do not include these current or recently used trends or close variations of them: {excluded}
 
@@ -195,6 +202,11 @@ Return ONLY a JSON array:
 
 Snippets:
 {sources}"""
+
+
+def specific_keywords(keywords: list) -> list:
+    """넓은 검색어를 뺀 키워드 목록."""
+    return [kw for kw in keywords if isinstance(kw, str) and re.sub(r"\s+", "", kw) not in BROAD_KEYWORDS]
 
 
 def parse_trends(raw: str) -> list:
@@ -228,8 +240,13 @@ def clean_trends(candidates: list, excluded_ids: set, excluded_names: list, evid
         if not isinstance(name, str) or not trend.get("description") or not trend.get("see_it_kw"):
             continue
         naver_kw = trend.get("naver_kw")
-        if not isinstance(naver_kw, list) or not naver_kw:
+        if not isinstance(naver_kw, list):
             continue
+        naver_kw = specific_keywords(naver_kw)
+        if not naver_kw:
+            logger.info(f"[검증] {name}: 넓은 검색어만 있어 제외")
+            continue
+        trend["naver_kw"] = naver_kw
         source_ids = trend.get("source_ids")
         if not isinstance(source_ids, list):
             continue
@@ -314,7 +331,9 @@ def pick_trends(client, today, current: list, excluded_ids: set, excluded_names:
         logger.warning(f"트렌드 생성 {attempt}회차 부족: {failure}")
 
     current_ids = {t["id"] for t in current}
-    pool = list(current) + [t for t in new if t["id"] not in current_ids]
+    # 지난주 아이템도 넓은 검색어는 빼고 비교한다. 다 빠지면 원래 목록을 유지한다
+    carried = [{**t, "naver_kw": specific_keywords(t.get("naver_kw", [])) or t.get("naver_kw", [])} for t in current]
+    pool = carried + [t for t in new if t["id"] not in current_ids]
     volumes = get_naver_this_week(pool, naver_id, naver_secret)
     ranked = sorted(zip(pool, volumes), key=lambda pair: pair[1], reverse=True)
     report = [

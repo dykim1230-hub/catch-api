@@ -178,11 +178,12 @@ def _matches(keyword: str, text: str) -> bool:
     return re.search(pattern, _compact(text)) is not None
 
 
-def _keyword_weekly(dates, end: date, weeks: int, read_until: date, full_scale: int) -> list:
+def _keyword_weekly(dates, end: date, weeks: int, read_until: date, full_scale: int, floor=None) -> list:
     """
     한 키워드의 날짜 목록을 주별 개수(오래된 주 → 최근 주)로 묶는다.
     호출 한도로 일부만 읽은 주는 읽은 날들의 하루 평균으로 추정하고,
-    MIN_READ_DAYS일도 못 읽었으면 None이다. 단 이미 만점 기준을 넘긴 주는 값을 유지한다.
+    MIN_READ_DAYS일도 못 읽었으면 None이다. 단 이미 만점 기준을 넘긴 주는 값을 유지하고,
+    최근 주는 floor(하한 추정)가 있으면 그 값을 쓴다.
     """
     seen, complete = [0] * weeks, [0] * weeks
     for day in dates:
@@ -199,16 +200,20 @@ def _keyword_weekly(dates, end: date, weeks: int, read_until: date, full_scale: 
             values.append(seen[week])
         elif days_read >= MIN_READ_DAYS:
             values.append(round(complete[week] * 7 / days_read))
+        elif seen[week] >= full_scale:
+            values.append(seen[week])
+        elif week == weeks - 1 and floor is not None:
+            values.append(max(seen[week], floor))
         else:
-            values.append(seen[week] if seen[week] >= full_scale else None)
+            values.append(None)
     return values
 
 
 def _weekly_counts(per_keyword: list, end: date, weeks: int, full_scale: int) -> list:
-    """per_keyword: [(날짜 목록, read_until)]. 키워드별 값을 더하고, 하나라도 모르면 그 주는 None이다."""
+    """per_keyword: [(날짜 목록, read_until[, floor])]. 키워드별 값을 더하고, 하나라도 모르면 그 주는 None이다."""
     totals = [0] * weeks
-    for dates, read_until in per_keyword:
-        for week, value in enumerate(_keyword_weekly(dates, end, weeks, read_until, full_scale)):
+    for dates, read_until, *floor in per_keyword:
+        for week, value in enumerate(_keyword_weekly(dates, end, weeks, read_until, full_scale, *floor)):
             totals[week] = None if value is None or totals[week] is None else totals[week] + value
     return totals
 
@@ -216,8 +221,11 @@ def _weekly_counts(per_keyword: list, end: date, weeks: int, full_scale: int) ->
 def _blog_posts(keyword: str, oldest: date, headers: dict) -> tuple:
     """
     keyword가 제목·요약에 실제로 들어간 글을 최신순으로 oldest까지 모은다.
-    반환: ({링크: 작성일}, 글을 빠짐없이 읽은 가장 오래된 날짜). 끝까지 읽었으면 oldest.
+    반환: ({링크: 작성일}, 글을 빠짐없이 읽은 가장 오래된 날짜, 주간 글 수 하한).
+    끝까지 읽었으면 날짜는 oldest, 하한은 None.
     API는 1,000번째 글까지만 주므로, 그 전에 끊기면 마지막 날은 일부만 읽은 것으로 보고 뺀다.
+    이때 글 수가 너무 많아 며칠도 못 읽은 키워드는 주간 값을 낼 수 없으므로 하한을 계산한다:
+    인정한 글 수를 읽은 글이 걸친 날수(오늘·마지막 날 포함, 일부만 읽은 날도 하루로 셈)로 나눠 7일을 곱한다.
     """
     posts, reached = {}, None
     for start in range(1, BLOG_MAX_START + 1, BLOG_PAGE_SIZE):
@@ -238,8 +246,12 @@ def _blog_posts(keyword: str, oldest: date, headers: dict) -> tuple:
             if posted >= oldest and _matches(keyword, f"{item.get('title')} {item.get('description')}"):
                 posts[item["link"]] = posted
         if len(items) < BLOG_PAGE_SIZE or (reached and reached < oldest):
-            return posts, oldest
-    return posts, reached + timedelta(days=1) if reached else date.max
+            return posts, oldest, None
+    if not reached:
+        return posts, date.max, None
+    days_spanned = (date.today() - reached).days + 1
+    floor = round(len(posts) * 7 / days_spanned)
+    return posts, reached + timedelta(days=1), floor
 
 
 def get_blog_weekly(trends: list, client_id: str, client_secret: str) -> list:
@@ -258,20 +270,22 @@ def get_blog_weekly(trends: list, client_id: str, client_secret: str) -> list:
         keywords = trend.get("naver_kw", [])[:5]
         if not keywords:
             continue
-        try:
-            per_keyword, seen_links = [], set()
-            for keyword in keywords:
-                found, reached = _blog_posts(keyword, oldest, headers)
-                per_keyword.append(([d for link, d in found.items() if link not in seen_links], reached))
-                seen_links.update(found)
-                diag[i].append({"kw": keyword, "read_until": reached.isoformat(), "matched": len(found)})
-        except (requests.RequestException, ValueError) as e:
-            # 키를 남기지 않도록 URL 없이 기록한다
-            status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
-            logger.warning(f"[Naver 블로그] {trend['id']}: {status}")
-            diag[i].append({"kw": keyword, "error": str(status)})
-            continue
-        results[i] = _weekly_counts(per_keyword, end, NAVER_WEEKS, BLOG_FULL_SCALE)
+        # 실패한 키워드는 모든 주에서 빠지므로 주간 비교는 그대로 유지된다
+        per_keyword, seen_links = [], set()
+        for keyword in keywords:
+            try:
+                found, reached, floor = _blog_posts(keyword, oldest, headers)
+            except (requests.RequestException, ValueError) as e:
+                # 키를 남기지 않도록 URL 없이 기록한다
+                status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
+                logger.warning(f"[Naver 블로그] {trend['id']} / {keyword}: {status}")
+                diag[i].append({"kw": keyword, "error": str(status)})
+                continue
+            per_keyword.append(([d for link, d in found.items() if link not in seen_links], reached, floor))
+            seen_links.update(found)
+            diag[i].append({"kw": keyword, "read_until": reached.isoformat(), "matched": len(found), "floor": floor})
+        if per_keyword:
+            results[i] = _weekly_counts(per_keyword, end, NAVER_WEEKS, BLOG_FULL_SCALE)
     return results, diag
 
 
