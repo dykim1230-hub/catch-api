@@ -113,7 +113,8 @@ def load_prev_data(db, today: date) -> dict:
         if (today - date.fromisoformat(doc.id)).days > PREV_MAX_AGE_DAYS:
             return {}
         return {
-            t["id"]: {"score": t["score"], "history": t.get("history", [])}
+            t["id"]: {"score": t["score"], "history": t.get("history", []),
+                      "instagram_posts": t.get("instagram_posts")}
             for t in doc.to_dict().get("trends", [])
         }
     return {}

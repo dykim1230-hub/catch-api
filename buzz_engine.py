@@ -1,11 +1,12 @@
 """
 CATCH Buzz Engine — 신호 수집 + 점수 계산
 트렌드 목록은 Firestore catch_config/trends 에서 로드됩니다 (main.py 참조).
-신호원: Naver DataLab · Google Trends · Naver 블로그 글 수 · YouTube 영상 수
+신호원: Naver DataLab · Google Trends · Naver 블로그 글 수 · YouTube 영상 수 · 인스타그램 해시태그 게시물 수
 """
 import os
 import re
 import html
+import json
 import math
 import time
 import logging
@@ -32,8 +33,18 @@ SPELLING_VARIANTS = {"재킷": "자켓", "카디건": "가디건"}
 YOUTUBE_FULL_SCALE = 100  # 한 주 영상 수가 이만큼이면 100점 (실제 분포를 보고 조정)
 # Google·네이버는 "검색" 한 묶음이라, 어느 한쪽이 없어도 검색 비중은 그대로다.
 SEARCH_SPLIT = {"google": 0.60, "naver": 0.40}
-WEIGHTS = {"search": 0.50, "blog": 0.30, "youtube": 0.20}
+WEIGHTS = {"search": 0.30, "blog": 0.10, "youtube": 0.20, "instagram": 0.40}
+GRAPH_URL = "https://graph.facebook.com/v23.0"
+INSTAGRAM_MAX_PAGES = 60  # 해시태그당. 페이지마다 1~2개만 오는 경우가 많아 넉넉히 둔다
+INSTAGRAM_USAGE_LIMIT = 80  # 앱 시간당 호출 한도(%)가 이만큼 차면 나머지 해시태그는 건너뛴다
+INSTAGRAM_FULL_SCALE = 300  # 24시간 게시물 수가 이만큼이면 100점 (실제 분포를 보고 조정)
 TAG_PATTERN = re.compile(r"<[^>]+>")
+# 단독으로 쓰면 무관한 글까지 잡히는 넓은 검색어 (공백 제거 후 비교)
+BROAD_KEYWORDS = {
+    "스트릿패션", "데일리룩", "코디", "패션", "아우터",
+    "스카프", "머플러", "패딩", "니트", "코트", "재킷", "자켓", "가디건", "카디건",
+    "바지", "팬츠", "청바지", "스커트", "원피스", "가방", "신발", "모자",
+}
 
 
 # ── 신호 수집 함수 ────────────────────────────────────────────────────────────
@@ -353,6 +364,77 @@ def get_youtube_weekly(trends: list, api_key: str) -> list:
     return results
 
 
+def specific_keywords(keywords: list) -> list:
+    """넓은 검색어를 뺀 키워드 목록."""
+    return [kw for kw in keywords if isinstance(kw, str) and re.sub(r"\s+", "", kw) not in BROAD_KEYWORDS]
+
+
+def instagram_tag(trend: dict) -> str:
+    """트렌드의 인스타 해시태그. ig_tag가 없으면 넓은 검색어가 아닌 첫 네이버 키워드에서 띄어쓰기를 뺀다."""
+    tag = trend.get("ig_tag") or next(iter(specific_keywords(trend.get("naver_kw", []))), "")
+    return re.sub(r"[\s#]+", "", tag or "")
+
+
+def _graph_get(url: str, params: dict) -> tuple:
+    """Graph API GET. 반환: (응답 JSON, 앱 호출 사용률 %)."""
+    r = requests.get(url, params=params, timeout=20)
+    r.raise_for_status()
+    usage = json.loads(r.headers.get("X-App-Usage") or "{}").get("call_count", 0)
+    return r.json(), usage
+
+
+def get_instagram_counts(trends: list, token: str, user_id: str) -> tuple:
+    """
+    트렌드별 해시태그의 최근 24시간 공개 게시물 수(광고·스토리 제외). 실패하면 None.
+    공식 API는 해시태그 전체 게시물 수를 주지 않고 최근 24시간 게시물만 주므로, 실행 시점의 하루치 표본이다.
+    해시태그 검색은 7일에 서로 다른 해시태그 30개까지라 트렌드당 1개만 쓴다.
+    반환: (개수 목록, 트렌드별 수집 기록)
+    """
+    results, diag = [None] * len(trends), [None] * len(trends)
+    if not token or not user_id:
+        return results, diag
+    since = datetime.utcnow() - timedelta(hours=24)
+    usage = 0
+    for i, trend in enumerate(trends):
+        tag = instagram_tag(trend)
+        if not tag:
+            continue
+        if usage >= INSTAGRAM_USAGE_LIMIT:
+            diag[i] = {"tag": tag, "error": f"호출 한도 {usage}%"}
+            continue
+        try:
+            found, usage = _graph_get(f"{GRAPH_URL}/ig_hashtag_search",
+                                      {"user_id": user_id, "q": tag, "access_token": token})
+            if not found.get("data"):
+                diag[i] = {"tag": tag, "error": "해시태그 없음"}
+                continue
+            url = f"{GRAPH_URL}/{found['data'][0]['id']}/recent_media"
+            params = {"user_id": user_id, "fields": "id,timestamp", "limit": 50, "access_token": token}
+            posts, pages, complete = set(), 0, False
+            while pages < INSTAGRAM_MAX_PAGES and usage < INSTAGRAM_USAGE_LIMIT:
+                data, usage = _graph_get(url, params)
+                pages += 1
+                for item in data.get("data", []):
+                    posted = datetime.strptime(item["timestamp"], "%Y-%m-%dT%H:%M:%S%z").replace(tzinfo=None)
+                    if posted >= since:
+                        posts.add(item["id"])
+                url = data.get("paging", {}).get("next")
+                params = {}  # next 주소에 조건과 토큰이 들어 있다
+                if not url:
+                    complete = True
+                    break
+        except (requests.RequestException, ValueError, KeyError) as e:
+            # 예외 문구에 토큰이 든 URL이 포함되므로 상태 코드만 남긴다
+            status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
+            logger.warning(f"[Instagram] {trend['id']} / {tag}: {status}")
+            diag[i] = {"tag": tag, "error": str(status)}
+            continue
+        diag[i] = {"tag": tag, "posts": len(posts), "pages": pages, "complete": complete, "usage": usage}
+        # 끝까지 못 읽었으면 센 값은 하한이다. 비교가 어긋나지 않도록 그대로 쓰되 기록에 남긴다
+        results[i] = len(posts)
+    return results, diag
+
+
 def _log_score(count: int, full_scale: int, zero_scale: int = 0) -> float:
     """개수를 고정 기준의 0-100으로 바꾼다. 차이가 커서 로그를 쓴다. zero_scale 이하는 0점."""
     low, high = math.log10(1 + zero_scale), math.log10(1 + full_scale)
@@ -365,6 +447,10 @@ def blog_score(count: int) -> float:
 
 def youtube_score(count: int) -> float:
     return _log_score(count, YOUTUBE_FULL_SCALE)
+
+
+def instagram_score(count: int) -> float:
+    return _log_score(count, INSTAGRAM_FULL_SCALE)
 
 
 # ── 점수 계산 ────────────────────────────────────────────────────────
@@ -416,6 +502,8 @@ def run_buzz_update(prev_data: dict, trends_config: list):
     naver_weekly = get_naver_weekly(trends_config, naver_id, naver_secret)
     blog_weekly, blog_diag = get_blog_weekly(trends_config, naver_id, naver_secret)
     youtube_weekly = get_youtube_weekly(trends_config, os.environ.get("YOUTUBE_API_KEY", ""))
+    instagram_counts, instagram_diag = get_instagram_counts(
+        trends_config, os.environ.get("INSTAGRAM_TOKEN", ""), os.environ.get("INSTAGRAM_USER_ID", ""))
 
     results, insufficient = [], []
     for i, trend in enumerate(trends_config):
@@ -433,6 +521,7 @@ def run_buzz_update(prev_data: dict, trends_config: list):
             **search,
             "blog": blog_score(blog_posts) if blog_posts is not None else -1.0,
             "youtube": youtube_score(youtube_videos) if youtube_videos is not None else -1.0,
+            "instagram": instagram_score(instagram_counts[i]) if instagram_counts[i] is not None else -1.0,
         }
         score = compute_score(signals)
 
@@ -441,14 +530,20 @@ def run_buzz_update(prev_data: dict, trends_config: list):
             # 과거 값을 알 수 없는 신호는 이번 값으로 고정한다.
             blog_history = blog_counts or [None] * len(weeks)
             youtube_history = youtube_counts or [None] * len(weeks)
+            # 인스타는 실행 시점의 하루치라 과거 주 값이 없다. 직전 문서 값이 있으면 지난주에 쓴다
+            prev_instagram = prev_data.get(trend["id"], {}).get("instagram_posts")
+            instagram_history = [None] * len(weeks)
+            if prev_instagram is not None and instagram_counts[i] is not None and len(weeks) >= 2:
+                instagram_history[-2] = prev_instagram
             history = [
                 compute_score({
                     **signals,
                     "naver": week,
                     "blog": blog_score(posts) if posts is not None else signals["blog"],
                     "youtube": youtube_score(videos) if videos is not None else signals["youtube"],
+                    "instagram": instagram_score(ig) if ig is not None else signals["instagram"],
                 })
-                for week, posts, videos in zip(weeks, blog_history, youtube_history)
+                for week, posts, videos, ig in zip(weeks, blog_history, youtube_history, instagram_history)
             ]
             delta = history[-1] - history[-2]
         else:
@@ -475,6 +570,8 @@ def run_buzz_update(prev_data: dict, trends_config: list):
             "blog_posts":   blog_posts,
             "blog_diag":    blog_diag[i],
             "youtube_videos": youtube_videos,
+            "instagram_posts": instagram_counts[i],
+            "instagram_diag": instagram_diag[i],
         })
 
     results.sort(key=lambda x: x["score"], reverse=True)

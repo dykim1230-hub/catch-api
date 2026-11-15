@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import requests
 from google.genai import errors, types
 
-from buzz_engine import get_naver_this_week
+from buzz_engine import get_naver_this_week, specific_keywords
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +32,6 @@ MIN_NEWS_OUTLETS = 2
 SEARCH_DISPLAY = 30
 SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/{kind}"
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
-# 단독으로 쓰면 무관한 글까지 잡히는 넓은 검색어 (공백 제거 후 비교)
-BROAD_KEYWORDS = {
-    "스트릿패션", "데일리룩", "코디", "패션", "아우터",
-    "스카프", "머플러", "패딩", "니트", "코트", "재킷", "자켓", "가디건", "카디건",
-    "바지", "팬츠", "청바지", "스커트", "원피스", "가방", "신발", "모자",
-}
 TAG_PATTERN = re.compile(r"<[^>]+>")
 WORD_PATTERN = re.compile(r"[a-z0-9]+")
 # 변형 반복 판정에서 빼는 흔한 단어. 이 단어만 겹치면 다른 트렌드로 본다.
@@ -177,6 +171,7 @@ not a broad category like streetwear, casual, minimal, or athleisure.
 Trends are ranked by the search volume of "naver_kw", so naver_kw must be specific Korean terms for that exact look.
 Never use broad terms such as 스트릿 패션, 데일리룩, 코디, 패션, 아우터 alone.
 Never use a bare item word such as 스카프, 패딩, 니트, 코트 alone; add the detail that makes it this look (e.g. 목스카프, 숏패딩).
+"ig_tag" is the one Korean Instagram hashtag (no #, no spaces) people use for this exact look, following the same rules.
 
 Do not include these current or recently used trends or close variations of them: {excluded}
 
@@ -190,6 +185,7 @@ Return ONLY a JSON array:
     "description": "One casual English sentence (max 25 words) — what the look is and why it is popular.",
     "naver_kw": ["한국어키워드1", "한국어키워드2"],
     "google_kw": ["english keyword 1", "english keyword 2"],
+    "ig_tag": "한국어해시태그",
     "see_it_kw": "search term for Google Images",
     "source_ids": [1, 2]
   }}
@@ -197,11 +193,6 @@ Return ONLY a JSON array:
 
 Snippets:
 {sources}"""
-
-
-def specific_keywords(keywords: list) -> list:
-    """넓은 검색어를 뺀 키워드 목록."""
-    return [kw for kw in keywords if isinstance(kw, str) and re.sub(r"\s+", "", kw) not in BROAD_KEYWORDS]
 
 
 def parse_trends(raw: str) -> list:
@@ -242,6 +233,12 @@ def clean_trends(candidates: list, excluded_ids: set, excluded_names: list, evid
             logger.info(f"[검증] {name}: 넓은 검색어만 있어 제외")
             continue
         trend["naver_kw"] = naver_kw
+        # 해시태그가 없거나 넓으면 빼고, 수집할 때 네이버 키워드로 대신한다
+        ig_tag = re.sub(r"[\s#]+", "", trend.get("ig_tag") or "") if isinstance(trend.get("ig_tag"), str) else ""
+        if ig_tag and specific_keywords([ig_tag]):
+            trend["ig_tag"] = ig_tag
+        else:
+            trend.pop("ig_tag", None)
         source_ids = trend.get("source_ids")
         if not isinstance(source_ids, list):
             continue
