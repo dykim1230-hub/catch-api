@@ -2,7 +2,7 @@ name: Weekly buzz update
 
 on:
   schedule:
-    - cron: '0 0 * * 0'  # 매주 일요일 09:00 KST (= 일요일 00:00 UTC, GitHub cron은 UTC만 지원)
+    - cron: '7 0 * * 0'  # 매주 일요일 09:07 KST (= 일요일 00:07 UTC, GitHub cron은 UTC만 지원, 정각 부하 회피)
   workflow_dispatch:
     inputs:
       skip_refresh:
