@@ -20,6 +20,8 @@ BLOG_URL = "https://naverapihub.apigw.ntruss.com/search/v1/blog"
 BLOG_PAGE_SIZE = 100
 BLOG_MAX_START = 1000
 BLOG_FULL_SCALE = 10000  # 한 주 글 수가 이만큼이면 100점. 1,000이면 상위 아이템이 모두 100점이 됨 (2026-11-28)
+# 한 주 글 수가 이만큼 이하면 0점. 0부터 로그를 재면 상위권이 80점대에 몰려 차이가 안 났다 (2026-12-05)
+BLOG_ZERO_SCALE = 100
 YOUTUBE_URL = "https://www.googleapis.com/youtube/v3/search"
 YOUTUBE_WEEKS = 2  # 호출 1회가 100유닛이라 변화량에 필요한 2주만 본다
 YOUTUBE_PAGE_SIZE = 50
@@ -351,13 +353,14 @@ def get_youtube_weekly(trends: list, api_key: str) -> list:
     return results
 
 
-def _log_score(count: int, full_scale: int) -> float:
-    """개수를 고정 기준의 0-100으로 바꾼다. 차이가 커서 로그를 쓴다."""
-    return min(100.0, 100 * math.log10(1 + count) / math.log10(1 + full_scale))
+def _log_score(count: int, full_scale: int, zero_scale: int = 0) -> float:
+    """개수를 고정 기준의 0-100으로 바꾼다. 차이가 커서 로그를 쓴다. zero_scale 이하는 0점."""
+    low, high = math.log10(1 + zero_scale), math.log10(1 + full_scale)
+    return min(100.0, max(0.0, 100 * (math.log10(1 + count) - low) / (high - low)))
 
 
 def blog_score(count: int) -> float:
-    return _log_score(count, BLOG_FULL_SCALE)
+    return _log_score(count, BLOG_FULL_SCALE, BLOG_ZERO_SCALE)
 
 
 def youtube_score(count: int) -> float:
