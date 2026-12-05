@@ -35,8 +35,13 @@ YOUTUBE_FULL_SCALE = 100  # 한 주 영상 수가 이만큼이면 100점 (실제
 SEARCH_SPLIT = {"google": 0.60, "naver": 0.40}
 WEIGHTS = {"search": 0.30, "blog": 0.10, "youtube": 0.20, "instagram": 0.40}
 GRAPH_URL = "https://graph.facebook.com/v23.0"
-INSTAGRAM_MAX_PAGES = 60  # 해시태그당. 페이지마다 1~2개만 오는 경우가 많아 넉넉히 둔다
-INSTAGRAM_USAGE_LIMIT = 80  # 앱 시간당 호출 한도(%)가 이만큼 차면 나머지 해시태그는 건너뛴다
+# 페이지마다 1~2개만 와서 끝까지 읽으면 해시태그당 30번 가까이 호출하게 된다.
+# 앱 한도는 호출 수보다 처리 시간(total_time)이 먼저 차서 호출 약 80번이면 100%가 된다(2026-12-05 측정).
+# 그래서 해시태그당 이만큼만 읽고, 다 못 읽으면 읽은 구간의 게시 속도로 24시간 값을 추정한다.
+INSTAGRAM_MAX_PAGES = 10
+INSTAGRAM_MAX_TAGS = 2  # 트렌드당 시도할 해시태그 수 (없는 해시태그면 다음 키워드). 7일에 30개 한도가 있다
+INSTAGRAM_USAGE_LIMIT = 90  # 앱 사용률(호출 수·처리 시간 중 큰 값, %)이 이만큼 차면 나머지는 건너뛴다
+INSTAGRAM_MIN_HOURS = 1  # 추정할 때 읽은 구간이 이보다 짧으면 이 값으로 본다 (과대 추정 방지)
 INSTAGRAM_FULL_SCALE = 300  # 24시간 게시물 수가 이만큼이면 100점 (실제 분포를 보고 조정)
 TAG_PATTERN = re.compile(r"<[^>]+>")
 # 단독으로 쓰면 무관한 글까지 잡히는 넓은 검색어 (공백 제거 후 비교)
@@ -369,25 +374,65 @@ def specific_keywords(keywords: list) -> list:
     return [kw for kw in keywords if isinstance(kw, str) and re.sub(r"\s+", "", kw) not in BROAD_KEYWORDS]
 
 
-def instagram_tag(trend: dict) -> str:
-    """트렌드의 인스타 해시태그. ig_tag가 없으면 넓은 검색어가 아닌 첫 네이버 키워드에서 띄어쓰기를 뺀다."""
-    tag = trend.get("ig_tag") or next(iter(specific_keywords(trend.get("naver_kw", []))), "")
-    return re.sub(r"[\s#]+", "", tag or "")
+def instagram_tags(trend: dict) -> list:
+    """시도할 해시태그 후보. ig_tag, 그다음 넓지 않은 네이버 키워드 순. 띄어쓰기를 빼고 표기를 맞춘다."""
+    tags = []
+    for tag in [trend.get("ig_tag")] + specific_keywords(trend.get("naver_kw", [])):
+        if not isinstance(tag, str):
+            continue
+        tag = re.sub(r"[\s#]+", "", tag)
+        for variant, standard in SPELLING_VARIANTS.items():
+            tag = tag.replace(variant, standard)  # 인스타에서는 플리스자켓이 플리스재킷보다 훨씬 흔하다
+        if tag and tag not in tags:
+            tags.append(tag)
+    return tags[:INSTAGRAM_MAX_TAGS]
 
 
 def _graph_get(url: str, params: dict) -> tuple:
-    """Graph API GET. 반환: (응답 JSON, 앱 호출 사용률 %)."""
+    """Graph API GET. 반환: (응답 JSON, 앱 사용률 %). 사용률은 호출 수·처리 시간·CPU 시간 중 가장 큰 값."""
     r = requests.get(url, params=params, timeout=20)
     r.raise_for_status()
-    usage = json.loads(r.headers.get("X-App-Usage") or "{}").get("call_count", 0)
-    return r.json(), usage
+    usage = json.loads(r.headers.get("X-App-Usage") or "{}")
+    return r.json(), max([usage.get(k, 0) for k in ("call_count", "total_time", "total_cputime")])
+
+
+def _hashtag_posts(tag: str, token: str, user_id: str, since: datetime, usage: int) -> tuple:
+    """해시태그의 최근 24시간 게시물 수. 반환: (게시물 수 또는 None, 기록, 앱 사용률)."""
+    found, usage = _graph_get(f"{GRAPH_URL}/ig_hashtag_search",
+                              {"user_id": user_id, "q": tag, "access_token": token})
+    if not found.get("data"):
+        return None, {"tag": tag, "error": "해시태그 없음"}, usage
+    url = f"{GRAPH_URL}/{found['data'][0]['id']}/recent_media"
+    params = {"user_id": user_id, "fields": "id,timestamp", "limit": 50, "access_token": token}
+    posts, oldest, pages, complete = set(), None, 0, False
+    while pages < INSTAGRAM_MAX_PAGES and usage < INSTAGRAM_USAGE_LIMIT:
+        data, usage = _graph_get(url, params)
+        pages += 1
+        for item in data.get("data", []):
+            posted = datetime.strptime(item["timestamp"], "%Y-%m-%dT%H:%M:%S%z").replace(tzinfo=None)
+            if posted >= since:
+                posts.add(item["id"])
+                oldest = posted if oldest is None or posted < oldest else oldest
+        url = data.get("paging", {}).get("next")
+        params = {}  # next 주소에 조건과 토큰이 들어 있다
+        if not url:
+            complete = True
+            break
+    count = len(posts)
+    if not complete and posts:
+        # 최신 글부터 오므로, 읽은 구간(지금~가장 오래된 글)의 게시 속도로 24시간 값을 추정한다
+        hours = max((datetime.utcnow() - oldest).total_seconds() / 3600, INSTAGRAM_MIN_HOURS)
+        count = round(len(posts) * 24 / hours)
+    diag = {"tag": tag, "posts": count, "read": len(posts), "pages": pages,
+            "complete": complete, "usage": usage}
+    return count, diag, usage
 
 
 def get_instagram_counts(trends: list, token: str, user_id: str) -> tuple:
     """
     트렌드별 해시태그의 최근 24시간 공개 게시물 수(광고·스토리 제외). 실패하면 None.
     공식 API는 해시태그 전체 게시물 수를 주지 않고 최근 24시간 게시물만 주므로, 실행 시점의 하루치 표본이다.
-    해시태그 검색은 7일에 서로 다른 해시태그 30개까지라 트렌드당 1개만 쓴다.
+    다 읽지 못한 해시태그는 추정값이다(기록의 complete=False).
     반환: (개수 목록, 트렌드별 수집 기록)
     """
     results, diag = [None] * len(trends), [None] * len(trends)
@@ -396,42 +441,25 @@ def get_instagram_counts(trends: list, token: str, user_id: str) -> tuple:
     since = datetime.utcnow() - timedelta(hours=24)
     usage = 0
     for i, trend in enumerate(trends):
-        tag = instagram_tag(trend)
-        if not tag:
-            continue
-        if usage >= INSTAGRAM_USAGE_LIMIT:
-            diag[i] = {"tag": tag, "error": f"호출 한도 {usage}%"}
-            continue
-        try:
-            found, usage = _graph_get(f"{GRAPH_URL}/ig_hashtag_search",
-                                      {"user_id": user_id, "q": tag, "access_token": token})
-            if not found.get("data"):
-                diag[i] = {"tag": tag, "error": "해시태그 없음"}
-                continue
-            url = f"{GRAPH_URL}/{found['data'][0]['id']}/recent_media"
-            params = {"user_id": user_id, "fields": "id,timestamp", "limit": 50, "access_token": token}
-            posts, pages, complete = set(), 0, False
-            while pages < INSTAGRAM_MAX_PAGES and usage < INSTAGRAM_USAGE_LIMIT:
-                data, usage = _graph_get(url, params)
-                pages += 1
-                for item in data.get("data", []):
-                    posted = datetime.strptime(item["timestamp"], "%Y-%m-%dT%H:%M:%S%z").replace(tzinfo=None)
-                    if posted >= since:
-                        posts.add(item["id"])
-                url = data.get("paging", {}).get("next")
-                params = {}  # next 주소에 조건과 토큰이 들어 있다
-                if not url:
-                    complete = True
-                    break
-        except (requests.RequestException, ValueError, KeyError) as e:
-            # 예외 문구에 토큰이 든 URL이 포함되므로 상태 코드만 남긴다
-            status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
-            logger.warning(f"[Instagram] {trend['id']} / {tag}: {status}")
-            diag[i] = {"tag": tag, "error": str(status)}
-            continue
-        diag[i] = {"tag": tag, "posts": len(posts), "pages": pages, "complete": complete, "usage": usage}
-        # 끝까지 못 읽었으면 센 값은 하한이다. 비교가 어긋나지 않도록 그대로 쓰되 기록에 남긴다
-        results[i] = len(posts)
+        tried = []
+        for tag in instagram_tags(trend):
+            if usage >= INSTAGRAM_USAGE_LIMIT:
+                tried.append({"tag": tag, "error": f"호출 한도 {usage}%"})
+                break
+            try:
+                count, info, usage = _hashtag_posts(tag, token, user_id, since, usage)
+            except (requests.RequestException, ValueError, KeyError) as e:
+                # 예외 문구에 토큰이 든 URL이 포함되므로 상태 코드만 남긴다
+                status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
+                logger.warning(f"[Instagram] {trend['id']} / {tag}: {status}")
+                tried.append({"tag": tag, "error": str(status)})
+                break
+            tried.append(info)
+            if count is not None:
+                results[i] = count
+                break
+        diag[i] = tried or None
+        logger.info(f"[Instagram] {trend['id']}: {tried}")
     return results, diag
 
 
