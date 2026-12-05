@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import requests
 from google.genai import errors, types
 
-from buzz_engine import SPELLING_VARIANTS, get_naver_this_week
+from buzz_engine import get_naver_this_week
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,6 @@ MAX_ATTEMPTS = 2
 MIN_EVIDENCE = 10
 EVIDENCE_DAYS = 7  # 매주 그 주에 뜨는 트렌드를 고르기 위해 최근 1주 글만 쓴다
 MIN_NEWS_OUTLETS = 2
-SPOTTED_MAX_GAP = 15  # 연예인 이름과 아이템 키워드가 이 글자 수(공백 제외) 안에 함께 있어야 인정
 SEARCH_DISPLAY = 30
 SEARCH_URL = "https://naverapihub.apigw.ntruss.com/search/v1/{kind}"
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
@@ -182,9 +181,6 @@ Never use a bare item word such as 스카프, 패딩, 니트, 코트 alone; add 
 Do not include these current or recently used trends or close variations of them: {excluded}
 
 Write descriptions in your own words. Do not copy sentences from the snippets.
-Set "spotted_on" only when one cited news snippet explicitly says a real person wore this look.
-Copy the person's name exactly as written in that snippet and put that snippet's id in "spotted_source_id".
-Otherwise set both to null. Never guess.
 
 Return ONLY a JSON array:
 [
@@ -195,9 +191,7 @@ Return ONLY a JSON array:
     "naver_kw": ["한국어키워드1", "한국어키워드2"],
     "google_kw": ["english keyword 1", "english keyword 2"],
     "see_it_kw": "search term for Google Images",
-    "source_ids": [1, 2],
-    "spotted_on": null,
-    "spotted_source_id": null
+    "source_ids": [1, 2]
   }}
 ]
 
@@ -208,33 +202,6 @@ Snippets:
 def specific_keywords(keywords: list) -> list:
     """넓은 검색어를 뺀 키워드 목록."""
     return [kw for kw in keywords if isinstance(kw, str) and re.sub(r"\s+", "", kw) not in BROAD_KEYWORDS]
-
-
-def _squash(text: str) -> str:
-    """공백을 없애고 표기 변형(재킷/자켓 등)을 맞춘다."""
-    text = re.sub(r"\s+", "", text or "")
-    for a, b in SPELLING_VARIANTS.items():
-        text = text.replace(a, b)
-    return text
-
-
-def mentioned_together(text: str, name: str, keywords: list, max_gap: int = SPOTTED_MAX_GAP) -> bool:
-    """글 안에서 이름과 키워드 중 하나가 max_gap 글자 안에 붙어 나오는지."""
-    text, name = _squash(text), _squash(name)
-    if not name:
-        return False
-    name_pos = [m.start() for m in re.finditer(re.escape(name), text)]
-    for kw in keywords:
-        kw = _squash(kw)
-        if not kw:
-            continue
-        for m in re.finditer(re.escape(kw), text):
-            for p in name_pos:
-                # 두 단어 사이 간격 (겹치면 0)
-                gap = max(m.start() - (p + len(name)), p - (m.start() + len(kw)), 0)
-                if gap <= max_gap:
-                    return True
-    return False
 
 
 def parse_trends(raw: str) -> list:
@@ -295,18 +262,7 @@ def clean_trends(candidates: list, excluded_ids: set, excluded_names: list, evid
         seen_names.add(normalized)
         used_words.append(key_words(name))
 
-        spotted = trend.get("spotted_on")
-        spotted_item = by_id.get(trend.get("spotted_source_id")) if trend.get("spotted_source_id") in source_ids else None
-        has_source = (
-            isinstance(spotted, str) and spotted.strip() and spotted_item is not None
-            and spotted_item["kind"] == "news"
-            and mentioned_together(f"{spotted_item['title']} {spotted_item['text']}", spotted, naver_kw)
-        )
-        if isinstance(spotted, str) and spotted.strip() and not has_source:
-            logger.info(f"[검증] {name}: 연예인 '{spotted}' 근거 부족으로 이름 삭제")
-        kept = {k: v for k, v in trend.items() if k not in ("source_ids", "spotted_source_id")}
-        kept["spotted_on"] = spotted if has_source else None
-        kept["spotted_source"] = {"title": spotted_item["title"], "url": spotted_item["url"]} if has_source else None
+        kept = {k: v for k, v in trend.items() if k not in ("source_ids", "spotted_on", "spotted_source_id")}
         kept["sources"] = [{"title": item["title"], "url": item["url"]} for item in cited]
         cleaned.append(kept)
     return cleaned

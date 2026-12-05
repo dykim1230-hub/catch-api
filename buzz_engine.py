@@ -463,9 +463,6 @@ def run_buzz_update(prev_data: dict, trends_config: list):
             "see_it_kw":    trend.get("see_it_kw", trend.get("name", "") + " korean fashion"),
             # 구글 이미지 검색은 한글로 해야 한국 사진이 주로 나옴
             "see_it_ko":    f"{trend['naver_kw'][0]} 코디" if trend.get("naver_kw") else None,
-            # 근거 기사가 없는 이름(예전 방식으로 뽑힌 것)은 보여주지 않는다
-            "spotted_on":   trend.get("spotted_on") if trend.get("spotted_source") else None,
-            "spotted_source": trend.get("spotted_source"),
             "score":        score,
             "delta":        delta,
             "status":       status,
