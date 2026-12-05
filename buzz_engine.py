@@ -458,8 +458,10 @@ def get_instagram_counts(trends: list, token: str, user_id: str) -> tuple:
                 break
             tried.append(info)
             if count is not None:
-                results[i] = count
-                break
+                # 0개면 잘 안 쓰는 표기일 수 있어 다음 후보도 재고 큰 값을 쓴다
+                results[i] = max(count, results[i] or 0)
+                if count > 0:
+                    break
         diag[i] = tried or None
         logger.info(f"[Instagram] {trend['id']}: {tried}")
     return results, diag
