@@ -453,6 +453,8 @@ def get_instagram_counts(trends: list, token: str, user_id: str) -> tuple:
                 status = getattr(getattr(e, "response", None), "status_code", type(e).__name__)
                 logger.warning(f"[Instagram] {trend['id']} / {tag}: {status}")
                 tried.append({"tag": tag, "error": str(status)})
+                if status == 403:
+                    usage = 100  # 앱 한도에 걸리면 남은 트렌드도 실패하므로 더 부르지 않는다
                 break
             tried.append(info)
             if count is not None:
