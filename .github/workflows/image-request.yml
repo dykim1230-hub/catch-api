@@ -1,0 +1,24 @@
+name: Image request mail
+
+# 주간 갱신이 끝나면 이미지 없는 아이템을 찾아 GPT용 요청 메일을 보낸다
+on:
+  workflow_run:
+    workflows: ['Weekly buzz update']
+    types: [completed]
+  workflow_dispatch:
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Send image request if any image is missing
+        env:
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: python scripts/image_request_mail.py
