@@ -41,6 +41,10 @@ def build_body(missing):
 
 
 def main():
+    if os.environ.get("DRY_RUN") != "1":
+        empty = [k for k in ("MAIL_USER", "MAIL_APP_PASSWORD", "MAIL_TO") if not os.environ.get(k)]
+        if empty:
+            sys.exit("secret이 비어 있음: " + ", ".join(empty))
     with get(API) as r:
         feed = json.load(r)
     missing = [t for t in feed["trends"] if not has_image(t["id"])]
