@@ -13,16 +13,7 @@ from email.message import EmailMessage
 
 API = "https://catch-api-xin9.onrender.com/buzz/latest"
 SITE_IMG = "https://catch.ahdoyoon.site/img/{id}.jpg"
-SUBJECT_TAG = "[CATCH 이미지 요청]"
-
-STYLE = (
-    "Photorealistic street-style fashion photo. A stylish young Korean woman "
-    "walking on a Seoul street in winter, natural daylight, softly blurred "
-    "storefronts and trees in the background, editorial magazine look, "
-    "warm neutral tones. The outfit clearly shows the trend item as the focus. "
-    "No text, no logos, no brand marks, no watermark. "
-    "Landscape 4:3 composition (1200x900)."
-)
+SUBJECT = "[CATCH] 이미지 생성 요청"
 
 
 def get(url, timeout=120):
@@ -40,32 +31,13 @@ def has_image(trend_id):
         raise
 
 
-def build_body(missing, date):
-    lines = [
-        "GPT에게: 아래 각 항목마다 이미지 1장씩 만들어 주세요.",
-        "각 이미지는 '파일명'에 적힌 이름 그대로 JPG로 저장할 수 있게 해 주세요.",
-        "",
-        f"피드 기준일: {date}  /  요청 개수: {len(missing)}",
-        "",
+def build_body(missing):
+    # GPT가 정한 형식: 아이템마다 trend_id / name / description 세 줄
+    blocks = [
+        f"trend_id: {t['id']}\nname: {t['name']}\ndescription: {t.get('description', '')}"
+        for t in missing
     ]
-    for i, t in enumerate(missing, 1):
-        prompt = (
-            f"{STYLE} Trend item: {t['name']}. {t.get('description', '')} "
-            f"Styling reference: {t.get('see_it_kw', '')}."
-        )
-        lines += [
-            f"=== {i}. {t['name']} ===",
-            f"파일명: {t['id']}.jpg",
-            "프롬프트:",
-            prompt,
-            "",
-        ]
-    lines += [
-        "---",
-        "완성된 파일은 /home/dykim/work/catch-web/img/ 에 위 파일명으로 저장하면",
-        "Claude가 확인해 배포합니다.",
-    ]
-    return "\n".join(lines)
+    return "\n\n".join(blocks) + "\n"
 
 
 def main():
@@ -80,10 +52,10 @@ def main():
     print("이미지 없음:", names)
 
     msg = EmailMessage()
-    msg["Subject"] = f"{SUBJECT_TAG} {feed.get('date', '')} {names}"
+    msg["Subject"] = SUBJECT
     msg["From"] = os.environ["MAIL_USER"]
     msg["To"] = os.environ["MAIL_TO"]
-    msg.set_content(build_body(missing, feed.get("date", "")))
+    msg.set_content(build_body(missing))
 
     if os.environ.get("DRY_RUN") == "1":
         print(msg)
