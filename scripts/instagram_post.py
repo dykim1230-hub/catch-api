@@ -1,6 +1,7 @@
 """이번 주 피드 5개를 인스타그램 캐러셀 게시물 하나로 올린다.
 
-- 5개 모두 이미지(catch.ahdoyoon.site/img/{id}.jpg)가 있어야 올린다. 하나라도 없으면 다음 실행을 기다린다.
+- 인스타 전용 이미지(catch-web/ig/{id}.jpg → catch.ahdoyoon.site/ig/{id}.jpg)를 쓴다. 웹사이트용 img/와 별개다.
+  5개 모두 있어야 올린다. 하나라도 없으면 다음 실행을 기다린다.
 - 최근 MIN_GAP_DAYS일 안에 이 계정에 올린 글이 있으면 올리지 않는다(같은 주 중복 방지).
 - 캡션은 피드에 이미 있는 문구(name, description, see_it_ko)로 만든다. 추가 API 비용 없음.
 
@@ -19,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 API = "https://catch-api-xin9.onrender.com/buzz/latest"
 SITE = "https://catch.ahdoyoon.site/"
-SITE_IMG = SITE + "img/{id}.jpg"
+SITE_IMG = SITE + "ig/{id}.jpg"  # 인스타 전용 이미지 (JPEG, 비율 4:5 권장)
 GRAPH_URL = "https://graph.facebook.com/v23.0"
 MIN_GAP_DAYS = 6
 KST = timezone(timedelta(hours=9))
@@ -116,7 +117,7 @@ def main():
 
     missing = [t["id"] for t in trends if not has_image(t["id"])]
     if missing:
-        print("이미지가 아직 없어 올리지 않음:", ", ".join(missing))
+        print("인스타용 이미지(ig/)가 아직 없어 올리지 않음:", ", ".join(missing))
         return
 
     caption = build_caption(feed)
