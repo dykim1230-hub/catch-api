@@ -1,0 +1,28 @@
+name: Instagram weekly post
+
+# 이번 주 5개를 캐러셀 하나로 올린다. 이미지가 다 모일 때까지 매일 다시 확인하고, 올린 뒤 6일은 건너뛴다
+on:
+  schedule:
+    - cron: '3 9 * * *'  # 매일 18:03 KST (= 09:03 UTC, GitHub cron은 UTC만 지원)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '올리지 않고 캡션만 출력'
+        type: boolean
+        default: true
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Post this week's feed if every image is ready
+        env:
+          INSTAGRAM_TOKEN: ${{ secrets.INSTAGRAM_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: python scripts/instagram_post.py
