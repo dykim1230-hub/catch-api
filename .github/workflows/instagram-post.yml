@@ -10,6 +10,10 @@ on:
         description: '올리지 않고 캡션만 출력'
         type: boolean
         default: true
+      force:
+        description: '최근 6일 안에 올린 글이 있어도 올림'
+        type: boolean
+        default: false
 
 jobs:
   post:
@@ -25,4 +29,5 @@ jobs:
           INSTAGRAM_TOKEN: ${{ secrets.INSTAGRAM_TOKEN }}
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          FORCE: ${{ inputs.force && '1' || '0' }}
         run: python scripts/instagram_post.py

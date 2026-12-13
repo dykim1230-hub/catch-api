@@ -7,6 +7,7 @@
 
 환경변수: INSTAGRAM_TOKEN, INSTAGRAM_USER_ID (토큰에 instagram_content_publish 권한 필요)
 DRY_RUN=1 이면 올리지 않고 캡션과 이미지 주소만 출력한다.
+FORCE=1 이면 최근 게시 여부를 보지 않고 올린다(수동 재게시용).
 표준 라이브러리만 쓴다.
 """
 import json
@@ -127,7 +128,7 @@ def main():
         print("\n".join(urls))
         return
 
-    last = posted_recently(token, user_id)
+    last = None if os.environ.get("FORCE") == "1" else posted_recently(token, user_id)
     if last:
         print(f"{MIN_GAP_DAYS}일 안에 올린 글이 있어 건너뜀: {last.astimezone(KST):%Y-%m-%d %H:%M} KST")
         return
